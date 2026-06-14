@@ -1,0 +1,696 @@
+from fastapi import FastAPI, Request, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+import httpx
+import re
+from rag.retriever import get_retriever
+from rag.generator import format_docs
+from rag.document_loader import process_single_file
+from rag.vector_store import add_documents_to_store
+from config import Config
+import json
+import time
+import shutil
+import sys
+from pathlib import Path
+
+from constants import (
+    MAX_TOKENS,
+    QUERY_REWRITE_MAX_TOKENS,
+    REWRITE_MAX_LENGTH,
+    RETRIEVER_K,
+    QUERY_REWRITE_TIMEOUT,
+    EXECUTOR_TIMEOUT,
+    PLANNER_TIMEOUT,
+    FLUSH_INTERVAL,
+    FLUSH_CHARS,
+    RECENT_LINES_COUNT,
+    PRINT_LINES_COUNT,
+    TOKEN_LIMIT_WARNING,
+    THOUGHT_MARKERS,
+)
+from utils.text_utils import clean_llm_output
+from utils.logger import print_separator, log_flush
+from session_manager import get_history, update_history
+from tools.db_init import init_database
+from tools.tool_router import extract_tool_call, execute_tool
+
+app = FastAPI(title="企业知识文档智能助手")
+
+# 初始化数据库
+@app.on_event("startup")
+async def startup_event():
+    init_database()
+
+# 1. 添加 CORS 中间件 (解决 Swagger UI 在代理环境下可能的跨域请求拦截)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 2. 添加全量请求日志中间件 (强制输出，确保能看见任何请求)
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    print(f"========== [MW-1] 收到请求: {request.method} {request.url.path}")
+    print(f"========== [MW-2] Headers: {dict(request.headers)}")
+    log_flush()
+
+    start_time = time.time()
+    response = await call_next(request)
+    duration = time.time() - start_time
+
+    print(f"========== [MW-3] 请求完成: {response.status_code} - {duration:.2f}s")
+    log_flush()
+    return response
+
+class Question(BaseModel):
+    query: str
+    session_id: str = "default_user"
+
+# ==================== 配置现有服务 ====================
+EXECUTOR_URL = f"{Config.LLM_URL}/chat/completions"
+PLANNER_URL = f"{Config.PLANNER_URL}/chat/completions"
+QUERY_REWRITE_URL = f"{Config.QUERY_REWRITE_URL}/chat/completions"
+
+async def rewrite_query(query: str, history: list):
+    """
+    调用 Query Rewrite 服务优化检索词
+    :param query: 用户原始问题
+    :param history: 对话历史
+    :return: 优化后的查询词
+    """
+    print(f"DEBUG: [Step 2/4] 正在调用 Query Rewrite (8004)...")
+    try:
+        rewrite_prompt = f"""你是一个专业的企业知识库查询优化助手。
+请根据用户的原始问题和对话历史，将问题改写为更精准、更适合向量检索的关键词组合。
+要求：
+1. 如果是简单问题，直接提炼关键词。
+2. 如果有上下文关联，请结合上下文。
+3. 只输出优化后的查询词，不要解释。
+
+原始问题：{query}
+对话历史：{json.dumps(history, ensure_ascii=False)}"""
+
+        async with httpx.AsyncClient(timeout=QUERY_REWRITE_TIMEOUT, trust_env=False) as client:
+            response = await client.post(QUERY_REWRITE_URL, json={
+                "model": "Qwen3-1.7B",
+                "messages": [{"role": "user", "content": rewrite_prompt}],
+                "temperature": 0.1,
+                "max_tokens": QUERY_REWRITE_MAX_TOKENS
+            })
+            response.raise_for_status()
+            res = response.json()
+            rewritten_raw = res['choices'][0]['message']['content'].strip()
+
+            # 提取改写结果 - 查找 "改写结果：" 后面的内容
+            rewritten = rewritten_raw
+            if "改写结果：" in rewritten_raw:
+                rewritten = rewritten_raw.split("改写结果：")[-1].strip()
+            elif "改写结果:" in rewritten_raw:
+                rewritten = rewritten_raw.split("改写结果:")[-1].strip()
+
+            # 如果提取后的内容还是太长或包含系统提示，直接使用原始问题
+            if len(rewritten) > REWRITE_MAX_LENGTH or "你是一个" in rewritten or "专业的" in rewritten:
+                rewritten = query
+
+            print(f"DEBUG: [Step 2/4] Query 重写完成: {query} -> {rewritten}")
+            return rewritten
+    except Exception as e:
+        print(f"ERROR: [Step 2/4] Query Rewrite 调用失败 {str(e)}，跳过此步，直接使用 Planner 搜索词")
+        return query
+
+retriever = get_retriever(k=RETRIEVER_K)
+
+# ========== 临时测试接口：直接用非流式方式，确保能看到日志 ==========
+@app.post("/ask_simple")
+async def ask_simple(question: Question):
+    print_separator()
+    print(f"[1] 简单接口被调用！问题: {question.query}")
+    print(f"[1] 会话ID: {question.session_id}")
+    log_flush()
+
+    try:
+        # 1. 简单检索
+        print(f"[2] 开始检索...")
+        log_flush()
+        docs = await retriever.ainvoke(question.query)
+        print(f"[2] 检索到 {len(docs)} 条")
+        log_flush()
+
+        context = format_docs(docs)
+        sources = [doc.metadata.get('source', '未知') for doc in docs]
+
+        # 2. 直接调用 Executor (非流式)
+        print(f"[3] 开始调用 Executor (8000)...")
+        log_flush()
+
+        messages = [
+            {"role": "system", "content": "你是一个专业的企业内部知识助手。请根据提供的参考资料回答用户问题。"},
+            {"role": "user", "content": f"参考资料：\n{context}\n\n用户问题：{question.query}"}
+        ]
+
+        async with httpx.AsyncClient(timeout=EXECUTOR_TIMEOUT, trust_env=False) as client:
+            response = await client.post(EXECUTOR_URL, json={
+                "model": "Qwen3-14B-AWQ",
+                "messages": messages,
+                "temperature": 0.3,
+                "max_tokens": MAX_TOKENS,
+                "stream": False
+            })
+            print(f"[3] Executor 状态码: {response.status_code}")
+            log_flush()
+
+            res_data = response.json()
+            answer = res_data['choices'][0]['message']['content']
+
+            print(f"[4] 完成！")
+            print_separator()
+            log_flush()
+
+            return {
+                "question": question.query,
+                "answer": answer,
+                "sources": sources
+            }
+
+    except Exception as e:
+        import traceback
+        print(f"[ERROR] {str(e)}")
+        traceback.print_exc()
+        log_flush()
+        return {"error": str(e), "traceback": traceback.format_exc()}
+
+@app.post("/ask")
+async def ask_question(question: Question):
+    print(f"DEBUG [0] ================================")
+    print(f"DEBUG [0] 接口被调用！用户问题: {question.query}")
+    print(f"DEBUG [0]Session ID: {question.session_id}")
+    print(f"DEBUG [0] ================================")
+
+    async def event_generator():
+        print(f"DEBUG [1] 进入 event_generator...")
+        # 初始化变量
+        thought = "正在思考..."
+        sources = []
+        full_answer = ""
+
+        try:
+            print(f"DEBUG [2] 开始执行 Try 块...")
+            # 立即发送初始提示，让用户知道正在处理
+            yield f"data: {json.dumps({'type': 'metadata', 'thought': '正在处理中...', 'sources': []})}\n\n"
+            # 1. 获取历史记忆
+            history = get_history(question.session_id)
+
+            # 2. 调用 Planner 进行任务规划与思考
+            planner_prompt = f"""你是一个智能助理的规划中心。请根据用户的当前问题和对话历史，决定下一步操作。
+
+对话历史：
+{json.dumps(history, ensure_ascii=False)}
+
+当前问题：{question.query}
+
+可用的工具（当问题涉及员工信息、考勤、薪资、请假审批时使用 CALL_TOOL）：
+- query_employee_info: 查询员工基本信息
+- query_attendance: 查询员工考勤记录
+- query_salary: 查询员工薪资
+- submit_leave_approval: 提交请假审批
+- get_approval_status: 查询审批状态
+
+请输出 JSON 格式，包含以下字段：
+- thought: 你的思考过程
+- action: 采取的行动 (SEARCH, DIRECT_ANSWER, CALL_TOOL)
+- search_query: 如果是 SEARCH，提供优化后的搜索词；否则为空
+
+示例：
+{{"thought": "用户询问考勤制度，需要检索本地知识库", "action": "SEARCH", "search_query": "公司考勤管理制度规定"}}
+{{"thought": "用户询问张三的考勤，需要查询数据库", "action": "CALL_TOOL", "search_query": "查询张三的考勤"}}"""
+
+            async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT, trust_env=False) as client:
+                p_response = await client.post(PLANNER_URL, json={
+                    "model": "Qwen2.5-Coder-14B-Instruct-AWQ",
+                    "messages": [{"role": "user", "content": planner_prompt}],
+                    "response_format": {"type": "json_object"}
+                })
+                p_response.raise_for_status()
+                plan_res = p_response.json()
+                plan = plan_res['choices'][0]['message']['content']
+
+                clean_plan = re.sub(r'<think>.*?</think>', '', plan, flags=re.DOTALL).strip()
+                if clean_plan.startswith("```"):
+                    clean_plan = re.sub(r'^```[a-zA-Z]*\n', '', clean_plan)
+                    clean_plan = re.sub(r'\n```$', '', clean_plan)
+
+                try:
+                    plan_data = json.loads(clean_plan)
+                except json.JSONDecodeError:
+                    plan_data = {"action": "SEARCH", "thought": "解析 Planner 失败，降级为直接搜索", "search_query": question.query}
+
+            action = plan_data.get("action", "SEARCH")
+            thought = plan_data.get("thought", "正在检索知识库...")
+            initial_query = plan_data.get("search_query", question.query)
+
+            # 关键词 fallback：即使 Planner 没返回 CALL_TOOL，通过关键词也可能需要调用工具
+            query_lower = question.query.lower()
+            tool_keywords = ["考勤", "打卡", "工资", "薪资", "员工信息", "请假", "休假", "审批"]
+            has_tool_keyword = any(kw in question.query for kw in tool_keywords)
+
+            if has_tool_keyword and action != "CALL_TOOL":
+                print(f"DEBUG: [Tool] 检测到工具关键词，降级为 CALL_TOOL")
+                action = "CALL_TOOL"
+                thought = "检测到需要查询结构化数据，准备调用工具..."
+
+            context = ""
+            if action == "SEARCH":
+                print(f"DEBUG: [Step 1/4] Planner 决策完成，开始执行 SEARCH")
+                print(f"DEBUG: [Step 1/4] Planner 搜索词: {initial_query}")
+
+                # 2. 调用 Query Rewrite 服务进行二次深度优化
+                final_search_query = await rewrite_query(initial_query, history)
+
+                # 3. 使用优化后的查询词进行检索
+                print(f"DEBUG: [Step 3/4] 正在调用 Embedding (8002) + Rerank (8003)...")
+                docs = await retriever.ainvoke(final_search_query)
+                print(f"DEBUG: [Step 3/4] 检索完成，找到 {len(docs)} 条文档")
+
+                context = format_docs(docs)
+                sources = [doc.metadata.get('source', '未知') for doc in docs]
+
+                # 4. 发送元数据（思考过程和来源） - 提前发，让用户不用等
+                yield f"data: {json.dumps({'type': 'metadata', 'thought': thought, 'sources': sources})}\n\n"
+
+                print(f"DEBUG: [Step 4/4] 正在调用 Executor (8000) 生成答案...")
+            elif action == "CALL_TOOL":
+                yield f"data: {json.dumps({'type': 'metadata', 'thought': thought, 'sources': []})}\n\n"
+
+                # 提取并执行工具
+                print(f"DEBUG: [Tool] 开始提取工具调用...")
+                tool_call = extract_tool_call(plan_data)
+
+                if tool_call:
+                    print(f"DEBUG: [Tool] 提取到工具调用: {tool_call}")
+                    tool_name = tool_call.get("tool")
+                    yield f"data: {json.dumps({'type': 'content', 'delta': f'🛠️ 正在调用工具: {tool_name}...\n\n'})}\n\n"
+
+                    # 执行工具
+                    tool_result = execute_tool(tool_call)
+                    print(f"DEBUG: [Tool] 工具执行结果: {tool_result}")
+
+                    # 格式化工具结果
+                    if tool_result.get("status") == "success":
+                        result_str = json.dumps(tool_result.get("result"), ensure_ascii=False, indent=2)
+                        yield f"data: {json.dumps({'type': 'content', 'delta': f'✅ 工具执行成功！\\n结果：\\n{result_str}\\n\\n'})}\n\n"
+
+                        # 基于工具结果总结
+                        system_prompt = "你是一个专业的企业内部知识助手。请根据工具执行结果，用自然语言总结回答用户问题。"
+                        messages = [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": f"用户问题：{question.query}\n\n工具执行结果：{json.dumps(tool_result, ensure_ascii=False)}"}
+                        ]
+
+                        yield f"data: {json.dumps({'type': 'content', 'delta': '📝 正在总结结果...\n\n'})}\n\n"
+
+                        # 调用 LLM 总结
+                        async with httpx.AsyncClient(timeout=EXECUTOR_TIMEOUT, trust_env=False) as client:
+                            response = await client.post(EXECUTOR_URL, json={
+                                "model": "Qwen3-14B-AWQ",
+                                "messages": messages,
+                                "temperature": 0.3,
+                                "max_tokens": MAX_TOKENS,
+                                "stream": True
+                            })
+
+                            line_count = 0
+                            raw_buffer = ""
+                            output_buffer = ""
+                            in_think_block = False
+                            last_flush_time = time.time()
+
+                            async for line in response.aiter_lines():
+                                line_count += 1
+                                if line_count <= PRINT_LINES_COUNT:
+                                    print(f"DEBUG [Tool-LLM] Line {line_count}: {line}")
+                                    log_flush()
+
+                                if not line or not line.startswith("data: "):
+                                    continue
+
+                                data_str = line[6:]
+                                if data_str == "[DONE]":
+                                    print(f"DEBUG [Tool-LLM] 收到 [DONE]")
+                                    break
+
+                                try:
+                                    chunk = json.loads(data_str)
+                                    delta = chunk['choices'][0]['delta'].get('content', '')
+                                    if delta:
+                                        raw_buffer += delta
+                                        if not in_think_block:
+                                            if "<think>" in raw_buffer:
+                                                raw_buffer = raw_buffer[raw_buffer.find("<think>")+7:]
+                                                in_think_block = True
+                                            else:
+                                                output_buffer += raw_buffer
+                                                raw_buffer = ""
+
+                                                current_time = time.time()
+                                                if len(output_buffer) >= FLUSH_CHARS or (current_time - last_flush_time) >= FLUSH_INTERVAL:
+                                                    full_answer += output_buffer
+                                                    yield f"data: {json.dumps({'type': 'content', 'delta': output_buffer})}\n\n"
+                                                    output_buffer = ""
+                                                    last_flush_time = current_time
+                                except Exception as e:
+                                    continue
+
+                            if output_buffer:
+                                full_answer += output_buffer
+                                yield f"data: {json.dumps({'type': 'content', 'delta': output_buffer})}\n\n"
+                    else:
+                        yield f"data: {json.dumps({'type': 'content', 'delta': f'❌ 工具执行失败：{tool_result.get(\"message\")}\\n'})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'type': 'content', 'delta': '抱歉，无法识别需要调用的工具。\\n'})}\n\n"
+
+                update_history(question.session_id, "user", question.query)
+                update_history(question.session_id, "assistant", full_answer)
+                yield f"data: {json.dumps({'type': 'end'})}\n\n"
+                return
+
+            # 5. 构造最终回复消息 (不管是 SEARCH 还是 DIRECT_ANSWER 都需要)
+            system_prompt = "你是一个专业的企业内部知识助手。请根据提供的参考资料（如果有）和对话历史回答用户问题。回答完后请注明答案来源。"
+            messages = [{"role": "system", "content": system_prompt}]
+            for msg in history:
+                messages.append(msg)
+
+            user_content = f"用户问题：{question.query}"
+            if context:
+                user_content = f"参考资料：\n{context}\n\n{user_content}"
+            messages.append({"role": "user", "content": user_content})
+
+            # 6. 流式调用 Executor
+            print(f"DEBUG [4] 准备调用 Executor: {EXECUTOR_URL}")
+            print(f"DEBUG [4] Model: Qwen3-14B-AWQ")
+            log_flush()
+
+            try:
+                async with httpx.AsyncClient(timeout=EXECUTOR_TIMEOUT, trust_env=False) as client:
+                    print(f"DEBUG [4.1] 发起连接建立中...")
+                    log_flush()
+
+                    async with client.stream("POST", EXECUTOR_URL, json={
+                        "model": "Qwen3-14B-AWQ",
+                        "messages": messages,
+                        "temperature": 0.3,
+                        "max_tokens": MAX_TOKENS,
+                        "stream": True
+                    }) as response:
+                        print(f"DEBUG [4.2] Executor 响应状态: {response.status_code}")
+                        log_flush()
+
+                        line_count = 0
+
+                        # ========== Chunk Buffer 核心实现 ==========
+                        raw_buffer = ""  # 用于处理 <think> 标签的原始 buffer
+                        output_buffer = ""  # 用于最终输出的 buffer
+                        in_think_block = False
+                        last_flush_time = time.time()
+
+                        recent_lines = []
+                        async for line in response.aiter_lines():
+                            line_count += 1
+                            recent_lines.append(line)
+                            if len(recent_lines) > RECENT_LINES_COUNT:
+                                recent_lines.pop(0)
+
+                            # 打印前 N 行
+                            if line_count <= PRINT_LINES_COUNT:
+                                print(f"DEBUG [4.3] Line {line_count}: {line}")
+                                log_flush()
+
+                            if not line or not line.startswith("data: "):
+                                continue
+
+                            data_str = line[6:]
+                            if data_str == "[DONE]":
+                                # 打印最后5行
+                                print(f"DEBUG [4.3] 最后5行:")
+                                for i, l in enumerate(recent_lines):
+                                    print(f"DEBUG [4.3]   Line -{RECENT_LINES_COUNT-i}: {l}")
+                                print(f"DEBUG [4.4] 收到 [DONE] 信号")
+                                log_flush()
+                                break
+
+                            try:
+                                chunk = json.loads(data_str)
+                                delta = chunk['choices'][0]['delta'].get('content', '')
+                                finish_reason = chunk['choices'][0].get('finish_reason')
+
+                                if delta:
+                                    # ========== 第一步：处理 <think> 标签 ==========
+                                    raw_buffer += delta
+
+                                    while True:
+                                        if in_think_block:
+                                            # 在 <think> 块内，找 </think>
+                                            think_end = raw_buffer.find("</think>")
+                                            if think_end != -1:
+                                                # 找到了 </think>，移除整个 <think> 块
+                                                raw_buffer = raw_buffer[think_end + 8:]
+                                                in_think_block = False
+                                            else:
+                                                # 还没找到 </think>，继续等
+                                                break
+                                        else:
+                                            # 不在 <think> 块内
+                                            # 先找 <think>
+                                            think_start = raw_buffer.find("<think>")
+                                            if think_start != -1:
+                                                # 找到了 <think>，把之前的内容加到 output_buffer
+                                                before_think = raw_buffer[:think_start]
+                                                if before_think:
+                                                    output_buffer += before_think
+                                                raw_buffer = raw_buffer[think_start + 7:]
+                                                in_think_block = True
+                                            else:
+                                                # 再找其他思考标记
+                                                found_marker = False
+                                                for marker in THOUGHT_MARKERS:
+                                                    marker_pos = raw_buffer.find(marker)
+                                                    if marker_pos != -1:
+                                                        before_marker = raw_buffer[:marker_pos]
+                                                        if before_marker:
+                                                            output_buffer += before_marker
+                                                        raw_buffer = ""
+                                                        in_think_block = True
+                                                        found_marker = True
+                                                        break
+                                                if found_marker:
+                                                    break
+
+                                                # 没有找到任何标记，把 raw_buffer 全部加到 output_buffer
+                                                output_buffer += raw_buffer
+                                                raw_buffer = ""
+                                                break
+
+                                    # ========== 第二步：检查是否需要 flush ==========
+                                    current_time = time.time()
+                                    time_since_flush = current_time - last_flush_time
+
+                                    need_flush = False
+                                    if len(output_buffer) >= FLUSH_CHARS:
+                                        need_flush = True
+                                    elif time_since_flush >= FLUSH_INTERVAL and len(output_buffer) > 0:
+                                        need_flush = True
+
+                                    if need_flush:
+                                        # Flush
+                                        full_answer += output_buffer
+                                        yield f"data: {json.dumps({'type': 'content', 'delta': output_buffer})}\n\n"
+                                        output_buffer = ""
+                                        last_flush_time = current_time
+
+                                # ========== 检查是否达到 token 限制（finish_reason 可能出现在没有 delta 的 chunk 中） ==========
+                                if finish_reason == "length":
+                                    # 先处理剩余的 raw_buffer
+                                    if not in_think_block and raw_buffer:
+                                        output_buffer += raw_buffer
+                                        raw_buffer = ""
+                                    # 添加提示信息
+                                    output_buffer += TOKEN_LIMIT_WARNING
+                                    print(f"DEBUG [4.6] 检测到 finish_reason: length，已添加提示信息")
+                                    log_flush()
+                            except Exception as e:
+                                print(f"DEBUG [4.5] 解析行错误: {e}")
+                                continue
+
+                        # ========== 最后处理：flush 剩余内容 ==========
+                        # 先把剩余的 raw_buffer 处理完
+                        if not in_think_block and raw_buffer:
+                            output_buffer += raw_buffer
+
+                        # Flush 剩余的 output_buffer
+                        if output_buffer:
+                            full_answer += output_buffer
+                            yield f"data: {json.dumps({'type': 'content', 'delta': output_buffer})}\n\n"
+            except Exception as e:
+                print(f"ERROR [4] Executor 调用异常: {str(e)}")
+                import traceback
+                traceback.print_exc()
+                log_flush()
+
+            # 检查是否有输出内容，如果没有则输出默认回答
+            if not full_answer.strip():
+                default_answer = "抱歉，我无法回答您的问题。请尝试其他问题。"
+                full_answer = default_answer
+                yield f"data: {json.dumps({'type': 'content', 'delta': default_answer})}\n\n"
+
+            # 7. 更新历史记忆
+            update_history(question.session_id, "user", question.query)
+            update_history(question.session_id, "assistant", full_answer)
+            yield f"data: {json.dumps({'type': 'end'})}\n\n"
+
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@app.post("/upload")
+async def upload_document(file: UploadFile = File(...)):
+    """上传并处理文档"""
+    try:
+        # 1. 确保目录存在
+        Config.DOCUMENT_DIR.mkdir(parents=True, exist_ok=True)
+
+        # 2. 保存文件到本地目录
+        file_path = Config.DOCUMENT_DIR / file.filename
+        with file_path.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        print(f"DEBUG: 文件已保存至 {file_path}")
+
+        # 3. 解析与分块
+        chunks = process_single_file(file_path)
+        if not chunks:
+            return {"error": "文件解析失败或格式不支持", "filename": file.filename}
+
+        # 4. 向量化入库
+        success = add_documents_to_store(chunks)
+
+        if success:
+            return {
+                "message": "文件上传并入库成功",
+                "filename": file.filename,
+                "chunks_count": len(chunks)
+            }
+        else:
+            return {"error": "向量化入库失败", "filename": file.filename}
+
+    except Exception as e:
+        return {"error": f"上传处理失败: {str(e)}", "filename": file.filename}
+
+@app.post("/ask_debug")
+async def ask_debug(question: Question):
+    """
+    非流式调试接口，专门用来打印日志
+    """
+    print(f"========== [DEBUG 1] 调试接口被调用 ==========")
+    print(f"用户问题: {question.query}")
+
+    try:
+        history = get_history(question.session_id)
+        print(f"[DEBUG 2] 获取到历史记录: {len(history)} 条")
+
+        # 直接调用 Planner
+        planner_prompt = f"""你是一个智能助理的规划中心。请根据用户的当前问题和对话历史，决定下一步操作。
+对话历史：
+{json.dumps(history, ensure_ascii=False)}
+当前问题：{question.query}
+请输出 JSON 格式，包含以下字段：
+- thought: 你的思考过程
+- action: 采取的行动 (SEARCH, DIRECT_ANSWER, CALL_TOOL)
+- search_query: 如果是 SEARCH，提供优化后的搜索词；否则为空"""
+
+        print(f"[DEBUG 3] 正在调用 Planner (8001)...")
+        async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT, trust_env=False) as client:
+            p_response = await client.post(PLANNER_URL, json={
+                "model": "Qwen2.5-Coder-14B-Instruct-AWQ",
+                "messages": [{"role": "user", "content": planner_prompt}],
+                "response_format": {"type": "json_object"}
+            })
+            plan_res = p_response.json()
+            plan = plan_res['choices'][0]['message']['content']
+            clean_plan = re.sub(r'<think>.*?</think>', '', plan, flags=re.DOTALL).strip()
+            if clean_plan.startswith("```"):
+                clean_plan = re.sub(r'^```[a-zA-Z]*\n', '', clean_plan)
+                clean_plan = re.sub(r'\n```$', '', clean_plan)
+            plan_data = json.loads(clean_plan)
+            print(f"[DEBUG 4] Planner 结果: {plan_data}")
+
+        if plan_data.get("action") == "SEARCH":
+            initial_query = plan_data.get("search_query", question.query)
+            print(f"[DEBUG 5] 开始调用 Query Rewrite (8004)...")
+
+            try:
+                final_search_query = await rewrite_query(initial_query, history)
+            except Exception as e:
+                print(f"[DEBUG 5.1] Query Rewrite 失败，跳过: {e}")
+                final_search_query = initial_query
+
+            print(f"[DEBUG 6] 开始检索文档... Search Query: {final_search_query}")
+            docs = await retriever.ainvoke(final_search_query)
+            print(f"[DEBUG 7] 检索完成: {len(docs)} 条")
+
+            context = format_docs(docs)
+            sources = [doc.metadata.get('source', '未知') for doc in docs]
+
+            print(f"[DEBUG 8] 准备调用 Executor (8000)...")
+            system_prompt = "你是一个专业的企业内部知识助手。请根据提供的参考资料（如果有）和对话历史回答用户问题。回答完后请注明答案来源。"
+            messages = [{"role": "system", "content": system_prompt}]
+            for msg in history:
+                messages.append(msg)
+            user_content = f"参考资料：\n{context}\n\n用户问题：{question.query}"
+            messages.append({"role": "user", "content": user_content})
+
+            print(f"[DEBUG 9] Executor 请求 Payload: {messages}")
+
+            async with httpx.AsyncClient(timeout=EXECUTOR_TIMEOUT, trust_env=False) as client:
+                response = await client.post(EXECUTOR_URL, json={
+                    "model": "Qwen3-14B-AWQ",
+                    "messages": messages,
+                    "temperature": 0.3,
+                    "max_tokens": MAX_TOKENS,
+                    "stream": False
+                })
+                print(f"[DEBUG 10] Executor 状态码: {response.status_code}")
+                res_data = response.json()
+                answer = res_data['choices'][0]['message']['content']
+                print(f"[DEBUG 11] Executor 回答: {answer}")
+
+            return {
+                "question": question.query,
+                "thought": plan_data.get("thought"),
+                "answer": answer,
+                "sources": sources
+            }
+
+        return {"status": "ok", "plan": plan_data}
+
+    except Exception as e:
+        import traceback
+        print(f"========== [DEBUG ERROR] ==========")
+        traceback.print_exc()
+        return {"error": str(e), "traceback": traceback.format_exc()}
+
+@app.get("/test_ask")
+async def test_ask(query: str, session_id: str = "test_session"):
+    """
+    通过 GET 方式测试，直接在浏览器输入：
+    http://127.0.0.1:8003/test_ask?query=测试&session_id=user123
+    """
+    return await ask_question(Question(query=query, session_id=session_id))
+
+@app.get("/")
+def home():
+    return {"status": "ok", "message": "企业知识文档智能助手运行中"}

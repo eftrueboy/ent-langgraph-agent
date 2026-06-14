@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+pydantic
+gliner
+torch
+torchvision
+torchaudio

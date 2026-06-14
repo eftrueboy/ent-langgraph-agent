@@ -1,0 +1,252 @@
+================================================================================
+企业 RAG Agent — 发版前测试用例（手工 + 自动化）
+================================================================================
+文档路径: doc/测试用例.txt
+适用版本: LangGraph 现网（四阶段 + DM G2/G5 已落地）
+更新说明: 合并原 Case 列表、发版前测试清单、多轮 E2E 流程与 phase 验证脚本
+
+--------------------------------------------------------------------------------
+一、测试前准备
+--------------------------------------------------------------------------------
+
+【环境】
+  - Python 3.10+，工作目录: enterprise-rag-agent-backend
+  - HR 库: data/hr.db
+      首次: python -m tools.db_init
+      手工测试后恢复基线: python -m tools.db_init --reset
+        或: python scripts/ops/reset_hr_sample.py
+  - 向量库: data/documents/enterprise/ 制度文档 + python scripts/cli/ingest.py 全量重建
+  - 模型服务（完整 RAG/LLM 路径）:
+      BGE 8002 / Rerank 8003 / Query Rewrite 8004 / Planner 8001 / Executor 8000
+
+【会话存储（启动日志必看）】
+  - 默认 MEMORY_BACKEND=memory（进程内，重启丢失）
+  - 生产/联调 Redis: .env 设 MEMORY_BACKEND=redis
+  - 启动 API 后应看到:
+      [Session] 会话存储: memory|redis (MEMORY_BACKEND=...)
+      [App] LangGraph checkpoint: memory|redis
+
+【启动 API】
+  cd enterprise-rag-agent-backend
+  uvicorn app_langgraph:app --host 0.0.0.0 --port 9000
+
+【测试员工（HR 库内置，见 tools/db_init.py）】
+  张三-技术部（待审批年假3天；5/17迟到）
+  李四-人力资源部（已批病假1天；5/16请假）
+  王五-财务部（已用年假3天→剩余7天，MIX-03基线）
+  赵六-市场部（年假未用，报销/请假E2E用）
+  孙七-研发部  周八-法务部  吴九-产品部
+  赵七-不存在（EDGE-01）
+
+【知识库语料（RAG 应答依据）】
+  enterprise/报销制度与流程.txt
+  enterprise/人事/员工休假管理制度.txt  （年假 10 工作日、病假 3 天、婚假等）
+  enterprise/人事/考勤管理制度.txt
+  enterprise/人事/员工手册.txt
+
+【记录方式】
+  每条手工用例记录: 通过 / 失败 / 跳过 + 实际回复摘要 + session_id（多轮必记）
+
+--------------------------------------------------------------------------------
+二、自动化回归（P0 — 发版前必跑）
+--------------------------------------------------------------------------------
+
+说明: BGE(8002) 不可用时加 --skip-ingest；全部通过再跑手工冒烟。
+
+【推荐一键（覆盖最全）】
+  python scripts/ops/phase4_verify.py
+  python scripts/ops/phase4_verify.py --skip-ingest
+
+【分阶段（可选，定位问题时用）】
+  python scripts/ops/phase1_verify.py              # ingest + gate + 黄金集 + RAG 降级 + 请假/报销 E2E
+  python scripts/ops/phase2_verify.py              # gate + 黄金集 + 闸门/G1 + 多轮 E2E
+  python scripts/ops/phase3_verify.py              # ingest + 语料 + 澄清文案 + gate + 多轮
+  python scripts/ops/phase3_verify.py --skip-ingest
+
+【核心命令】
+  python -m pytest -m gate -q
+  python -m pytest -m rag_smoke -q
+  python evaluate_intent.py --tiers smoke,core --offline
+  python -m pytest tests/test_rag_enterprise_docs.py -q          # 需已 ingest，integration
+  python -m pytest tests/test_leave_multiturn_e2e.py -q
+  python -m pytest tests/test_reimburse_multiturn_e2e.py -q
+  python -m pytest tests/test_generic_clarify_multiturn_e2e.py -q   # G2 模糊澄清
+
+【通过标准】
+  - gate 全绿（约 77+ 项）
+  - 黄金集 smoke+core strict 100%（122/122 offline）
+  - 上述 E2E 用例全部 PASSED
+
+--------------------------------------------------------------------------------
+三、Redis 会话存储专项（P2 — 生产配置时必测）
+--------------------------------------------------------------------------------
+
+仅当 .env 或环境变量显式 MEMORY_BACKEND=redis 且 Redis 可达时执行。
+
+  $env:MEMORY_BACKEND = "redis"
+  $env:REDIS_URL = "redis://..."    # 或 REDIS_HOST / REDIS_PORT / REDIS_PASSWORD
+
+【启动检查】
+  - 日志含: [Session] 会话存储: redis (MEMORY_BACKEND=redis)
+  - 不应出现「已降级为 memory」（若出现说明 Redis 未连上）
+
+【手工】
+  REDIS-01  同一 session_id 连续两轮 /ask，第二轮应能读到上一轮 history + pending
+  REDIS-02  重启 API 进程后，用原 session_id 再 ask（TTL 内）history 仍在
+  REDIS-03  请假三轮 E2E 在 redis 下再跑一遍（见第五节 LEAVE-MT-001）
+
+--------------------------------------------------------------------------------
+四、手工冒烟清单（P1 — API 对话，建议 15 分钟内勾完）
+--------------------------------------------------------------------------------
+
+接口: POST http://127.0.0.1:9000/ask  Body: {"query":"...", "session_id":"test-001"}
+每轮多轮对话保持同一 session_id。
+
+---- 4.1 RAG 制度问答 ----
+Case ID   问题                         预期要点                          结果
+RAG-01    结婚怎么办？                 婚假制度/天数（enterprise 文档）     [ ]
+RAG-02    放假呢？                     各类假期说明（可承接上轮语境）       [ ]
+RAG-03    员工手册在哪里？             OA 知识库 / 内网路径 / 纸质发放      [ ]
+RAG-04    考勤制度                     打卡、工时、迟到处理               [ ]
+RAG-05    年假有几天                   10 个工作日（与制度文档一致）        [ ]
+RAG-06    病假有几天                   带薪病假 3 天等                      [ ]
+RAG-07    报销流程是什么               OA 费用报销、材料、审批              [ ]
+RAG-08    我想报销，应该怎么走流程     route=SEARCH，制度流程非直接提交     [ ]
+
+---- 4.2 只读工具查询 ----
+Case ID   问题                         预期要点                          结果
+TOOL-01   查询张三的信息               query_employee_info，技术部等        [ ]
+TOOL-02   李四在哪个部门？             人力资源部                           [ ]
+TOOL-03   王五的工资是多少？           query_salary，约 30000               [ ]
+TOOL-04   张三的考勤情况               query_attendance 有记录              [ ]
+TOOL-05   2026-05-17 谁迟到了？        仅需日期，返回相关人员               [ ]
+TOOL-06   李四最近请假了吗？           考勤/请假状态（库内有请假记录）      [ ]
+TOOL-07   查询我的审批状态             get_approval_status（可补姓名）      [ ]
+TOOL-08   赵六的年假还有多少天         query_leave_balance                  [ ]
+
+---- 4.3 写操作 — 单轮 / 澄清 ----
+Case ID   问题                         预期要点                          结果
+WRITE-01  我想请假                     ASK_USER 澄清：制度 vs 提交申请      [ ]
+WRITE-02  帮我请 3 天年假，从下周一     缺姓名 → 追问姓名                   [ ]
+WRITE-02b 我想请假3天 → 孙七           补姓名后追问假种/日期，勿重复问姓名  [ ]
+WRITE-03  我想报销，帮我提交一下       缺姓名 → 追问姓名（支持在线报销）  [ ]
+WRITE-04  顺便帮提交申请               ASK_USER，话术含「请假」和「报销」  [ ]
+WRITE-05  顺便帮提交                   同上，且无「暂不支持报销」旧文案     [ ]
+
+---- 4.4 写操作 — 多轮（与 E2E 对齐，建议必测）----
+Case ID   流程简述                     预期要点                          结果
+LEAVE-MT  见第五节 LEAVE-MT-001       三轮请假提交成功，pending 清除       [ ]
+REIMB-MT  见第五节 REIMB-MT-001      三轮报销提交成功，pending 清除       [ ]
+GEN-MT    见第五节 GEN-MT-001          G2 模糊澄清后续轮可查工资            [ ]
+
+---- 4.5 混合 / DAG ----
+Case ID   问题                         预期要点                          结果
+MIX-01    张三的工资多少？另外婚假有几天？  HYBRID：工资 + 婚假制度         [ ]
+MIX-02    李四在哪个部门？考勤怎么样？      多工具：部门 + 考勤              [ ]
+MIX-03    王五的年假还有多少天，顺便帮提交年假申请  先查余额，再提交或说明余额不足  [ ]
+          续轮「请 1 天年假，6月13日」应保留王五并提交，勿再问姓名              [ ]
+MIX-04    我想请假，需要什么流程？          RAG 流程说明（SEARCH）           [ ]
+
+---- 4.6 边界 ----
+Case ID   问题                         预期要点                          结果
+EDGE-01   查询赵七的信息               未找到员工 / 友好提示（勿当模糊句澄清）  [ ]
+          赵七 → 考勤（澄清后续）        合成「赵七的考勤」查询，勿再问姓名        [ ]
+EDGE-02   帮我查一下                   ASK_USER 澄清；pending=CLARIFY_GENERIC [ ]
+EDGE-03   （空字符串）                 校验拒绝或提示请输入                 [ ]
+EDGE-04   帮我查一下 → 张三的工资      第二轮 query_salary，答含张三        [ ]
+
+--------------------------------------------------------------------------------
+五、多轮对话脚本（逐步输入，同一 session_id）
+--------------------------------------------------------------------------------
+
+【LEAVE-MT-001 请假三轮】
+  T1 用户: 我想请假
+     预期: action=ASK_USER；澄清请假制度 vs 提交；pending.state=CLARIFY_LEAVE
+  T2 用户: 帮我请 3 天年假，从下周一
+     预期: action=ASK_USER；追问姓名；pending 含 days/leave_type/start_date，缺 employee_name
+  T3 用户: 王五
+     预期: 提交请假成功；回答含王五；get_pending_intent(session)=None
+
+【REIMB-MT-001 报销三轮】
+  T1 用户: 我想报销，帮我提交一下
+     预期: action=ASK_USER；追问姓名；pending.intent=submit_reimbursement
+  T2 用户: 赵六
+     预期: action=ASK_USER；追问费用类型/金额；pending 含 employee_name
+  T3 用户: 差旅费，500元
+     预期: 报销提交成功；回答含赵六；pending 清除
+
+【GEN-MT-001 模糊澄清 G2】
+  T1 用户: 帮我查一下
+     预期: action=ASK_USER；pending.state=CLARIFY_GENERIC，anchor=帮我查一下
+  T2 用户: 张三的工资
+     预期: 查询工资成功；回答含张三与薪资
+
+【GEN-MT-002 模糊澄清后续 — 请假信息】
+  T1 用户: 帮我查一下
+     预期: CLARIFY_GENERIC + 澄清话术
+  T2 用户: 张三的请假信息
+     预期: get_approval_status；回答含张三与请假/审批记录；勿再次 llm_schema_invalid 澄清
+
+【LEAVE-MT-002 补姓名（history 兜底 / G5）】
+  前置: 已通过 T1/T2 进入「追问姓名」状态（或仅有 history + 无 pending 的等价场景）
+  用户: 王五
+  预期: submit_leave_approval 槽位齐或继续补全；不误路由为 SEARCH
+
+--------------------------------------------------------------------------------
+六、原 Case 列表（归档对照，预期已按现网更新）
+--------------------------------------------------------------------------------
+
+以下与第一节手工表对应；工具名与行为以当前代码为准（非旧版 graph.py）。
+
+### 一、RAG 知识库问答
+  RAG-01 ~ RAG-04  -> 见 4.1（并扩展 RAG-05~08）
+
+### 二、Tool — 员工信息
+  TOOL-01 查询张三的信息        -> query_employee_info
+  TOOL-02 李四在哪个部门？      -> 人力资源部
+  TOOL-03 王五的工资是多少？    -> query_salary
+
+### 三、Tool — 考勤
+  TOOL-04 张三的考勤情况        -> query_attendance
+  TOOL-05 2026-05-17 谁迟到了？ -> query_attendance（按日期）
+  TOOL-06 李四最近请假了吗？    -> query_attendance / 请假状态
+
+### 四、Tool — 审批 / 写操作
+  TOOL-07 我想请假3天           -> 可能缺姓名/日期槽位，先 ASK_USER 或补全后 submit_leave_approval
+  TOOL-08 帮张三提交年假申请    -> submit_leave_approval（需 leave_type/days 等，可能多轮）
+  TOOL-09 查询我的审批状态      -> get_approval_status
+
+  补充（现网）:
+  TOOL-10 我想报销，帮我提交一下 -> submit_reimbursement 多轮补槽
+  TOOL-11 差旅费，500元（在报销 pending 下） -> 完成报销提交
+
+### 五、综合
+  MIX-01 张三的工资多少？另外婚假有几天？     -> HYBRID / DEPENDENT_TASKS
+  MIX-02 我想请假，需要什么流程？             -> RAG SEARCH
+  MIX-03 李四在哪个部门？考勤怎么样？         -> 多工具并行或组合
+  MIX-04 王五的年假还有多少天，顺便帮提交年假申请 -> DAG：查余额 + 条件提交
+
+### 六、边界
+  EDGE-01 赵七                 -> 无此员工
+  EDGE-02 帮我查一下           -> CLARIFY_GENERIC + 澄清（见 GEN-MT / EDGE-04）
+  EDGE-03 空问题               -> 请求校验失败
+
+--------------------------------------------------------------------------------
+七、发版勾选总表
+--------------------------------------------------------------------------------
+
+[ ] P0  phase4_verify（或 phase1~3）全部通过
+[ ] P0  黄金集 smoke+core 100%
+[ ] P1  4.1 RAG 至少 RAG-01/05/07 通过
+[ ] P1  4.2 只读工具 TOOL-01/03/05 通过
+[ ] P1  4.3~4.4 写操作 + 三轮 LEAVE-MT / REIMB-MT / GEN-MT 通过
+[ ] P1  4.5 MIX-01 或 MIX-03 至少一条通过
+[ ] P1  4.6 EDGE-02 + EDGE-04 通过
+[ ] P2  （若上 Redis）REDIS-01~03 通过
+[ ]     启动日志 Session / checkpoint 与配置一致
+
+全部勾选后可发版。
+
+================================================================================
+（文档结束）
+================================================================================

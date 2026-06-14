@@ -1,0 +1,42 @@
+# =============================================================================
+# Git 安全配置：禁止提交包含敏感信息的文件
+# =============================================================================
+
+# 运行时环境变量文件（含密码、密钥、真实服务地址）
+.env
+
+# Python 字节码缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# IDE 配置
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 测试与覆盖率
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 向量数据库
+vector_db/
+
+# 文档原始材料（制度文件等）
+data/documents/
+
+# LangGraph checkpoint
+checkpoints/
+
+# 日志
+*.log
+
+# macOS
+.DS_Store

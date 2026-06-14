@@ -1,0 +1,92 @@
+[
+  {
+    "text": "查张三",
+    "note": "L1: verb+name",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 14.620599977206439,
+    "success": true
+  },
+  {
+    "text": "查询张三",
+    "note": "L1: verb+name",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.03679998917505145,
+    "success": true
+  },
+  {
+    "text": "的张三",
+    "note": "L1: de+name",
+    "extracted": "张三",
+    "score": 0.92,
+    "layer": "regex",
+    "latency_ms": 0.7090999861247838,
+    "success": true
+  },
+  {
+    "text": "张三",
+    "note": "L1: pure_name",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.3559000033419579,
+    "success": true
+  },
+  {
+    "text": "帮我查张三",
+    "note": "L1: verb+verb+name",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.02780000795610249,
+    "success": true
+  },
+  {
+    "text": "张三的工资",
+    "note": "L2: name+de+noun",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.0171000137925148,
+    "success": true
+  },
+  {
+    "text": "张三请假",
+    "note": "L2: name+verb",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.005700014298781753,
+    "success": true
+  },
+  {
+    "text": "张三的考勤",
+    "note": "L2: name+de+noun",
+    "extracted": "张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.017000013031065464,
+    "success": true
+  },
+  {
+    "text": "今天张三请假了",
+    "note": "L2: time+name+verb",
+    "extracted": "今天张三",
+    "score": 0.95,
+    "layer": "regex",
+    "latency_ms": 0.005500012775883079,
+    "success": true
+  },
+  {
+    "text": "张三和李四谁的年假多",
+    "note": "L3/L4: multi-names",
+    "extracted": null,
+    "score": 0.0,
+    "layer": "failed",
+    "latency_ms": 7225.715000007767,
+    "success": false
+  }
+]

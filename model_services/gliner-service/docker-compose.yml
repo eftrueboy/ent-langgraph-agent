@@ -1,0 +1,24 @@
+services:
+  gliner:
+    build:
+      context: .
+      cache_from:
+        - gliner-service-gliner
+    container_name: gliner-service
+    ports:
+      - "8005:8005"
+    network_mode: host
+
+    environment:
+      - HF_HOME=/root/.cache/huggingface
+      - TRANSFORMERS_CACHE=/root/.cache/huggingface
+
+    volumes:
+      # ===== HF缓存持久化（关键）=====
+      - hf_cache:/root/.cache/huggingface
+      - pip_cache:/root/.cache/pip
+
+volumes:
+  hf_cache:
+  pip_cache:
+  

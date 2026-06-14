@@ -1,0 +1,123 @@
+[
+  {
+    "note": "pure",
+    "text": "张三",
+    "entities": [
+      {
+        "text": "张三",
+        "label": "person",
+        "start": 0,
+        "end": 2,
+        "score": 0.8196102976799011
+      }
+    ]
+  },
+  {
+    "note": "name_verb",
+    "text": "张三请假",
+    "entities": [
+      {
+        "text": "张三请假",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.6431851983070374
+      }
+    ]
+  },
+  {
+    "note": "name_noun",
+    "text": "张三工资",
+    "entities": [
+      {
+        "text": "张三工资",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.5240211486816406
+      }
+    ]
+  },
+  {
+    "note": "name_de_noun",
+    "text": "张三的工资",
+    "entities": [
+      {
+        "text": "张三的工资",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.7229161262512207
+      }
+    ]
+  },
+  {
+    "note": "name_verb_noun",
+    "text": "张三请假申请",
+    "entities": [
+      {
+        "text": "张三请假申请",
+        "label": "person",
+        "start": 0,
+        "end": 6,
+        "score": 0.7151437401771545
+      }
+    ]
+  },
+  {
+    "note": "name_de_noun2",
+    "text": "张三的考勤",
+    "entities": [
+      {
+        "text": "张三的考勤",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.7475081086158752
+      }
+    ]
+  },
+  {
+    "note": "name_de_noun3",
+    "text": "张三的年假",
+    "entities": [
+      {
+        "text": "张三的年假",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.5487748384475708
+      }
+    ]
+  },
+  {
+    "note": "verb_name",
+    "text": "查张三",
+    "entities": []
+  },
+  {
+    "note": "verb_name_de",
+    "text": "查张三的",
+    "entities": []
+  },
+  {
+    "note": "verb_name",
+    "text": "看看张三",
+    "entities": []
+  },
+  {
+    "note": "verb_verb_name",
+    "text": "帮我查张三",
+    "entities": []
+  },
+  {
+    "note": "time_name_verb",
+    "text": "今天张三请假了",
+    "entities": []
+  },
+  {
+    "note": "I_want_name",
+    "text": "我想查张三的",
+    "entities": []
+  }
+]

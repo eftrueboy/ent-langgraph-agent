@@ -1,0 +1,4 @@
+# Embedding 打分 VCR（INTENT_EMBEDDING_VCR=1 时回放，不连 BGE）
+# 生成：python scripts/record_embedding_vcr.py --write
+version: 1
+recordings: {}

@@ -1,0 +1,56 @@
+[
+  {
+    "text": "查张三",
+    "note": "verb+name (句尾)",
+    "extracted": "张三",
+    "success": true
+  },
+  {
+    "text": "查询张三",
+    "note": "verb+name (句尾)",
+    "extracted": "张三",
+    "success": true
+  },
+  {
+    "text": "的张三",
+    "note": "de+name",
+    "extracted": "的张三",
+    "success": true
+  },
+  {
+    "text": "今天张三请假了",
+    "note": "time+name+verb",
+    "extracted": "张三请假",
+    "success": true
+  },
+  {
+    "text": "张三",
+    "note": "pure_name",
+    "extracted": "张三",
+    "success": true
+  },
+  {
+    "text": "张三的工资",
+    "note": "name+de+noun",
+    "extracted": "张三",
+    "success": true
+  },
+  {
+    "text": "张三请假",
+    "note": "name+verb",
+    "extracted": "张三请假",
+    "success": true
+  },
+  {
+    "text": "帮我查张三",
+    "note": "verb+verb+name",
+    "extracted": "张三",
+    "success": true
+  },
+  {
+    "text": "张三的考勤",
+    "note": "name+de+noun",
+    "extracted": "张三",
+    "success": true
+  }
+]

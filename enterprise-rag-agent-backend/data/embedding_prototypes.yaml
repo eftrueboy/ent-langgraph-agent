@@ -1,0 +1,63 @@
+# Embedding 意图原型与阈值（ind-8）
+# 校准: python calibrate_embedding.py --tiers core --write
+version: 2
+calibrated_at: null
+thresholds:
+  sim_threshold: 0.42
+  sim_margin: 0.06
+  leave_submit_min_score: 0.65
+intents:
+  SEARCH:
+    query_type: rag_query
+    prototypes:
+      - 查询公司制度政策规定流程说明员工手册
+      - 请假流程制度怎么申请需要什么材料
+      - 年假规定婚假几天病假制度
+      - 审批流程怎么走报销加班规定
+      - 如何办理请假考勤制度是怎样的
+      - 公司报销流程是什么
+  query_attendance:
+    query_type: tool_query
+    prototypes:
+      - 查询员工考勤打卡出勤记录
+      - 谁迟到了考勤怎么样
+      - 查一下本周考勤情况
+      - 昨天谁没打卡
+      - 考勤异常记录查询
+  query_salary:
+    query_type: tool_query
+    prototypes:
+      - 查询员工工资薪资薪酬
+      - 张三工资多少钱
+      - 本月薪资是多少
+      - 查一下收入情况
+      - 工资条查询
+  query_employee_info:
+    query_type: tool_query
+    prototypes:
+      - 查询员工部门职位工号基本信息
+      - 在哪个部门工作
+      - 员工档案查询
+      - 查一下职位和入职日期
+  query_leave_balance:
+    query_type: tool_query
+    prototypes:
+      - 查询员工年假余额还剩几天假
+      - 还有多少年假
+      - 假期余额是多少
+      - 剩余年假天数
+  get_approval_status:
+    query_type: tool_query
+    prototypes:
+      - 查询请假审批进度状态是否通过
+      - 我的请假批了吗
+      - 审批到哪一步了
+      - 请假申请通过了吗
+  submit_leave_approval:
+    query_type: tool_action
+    prototypes:
+      - 提交请假申请帮我提交
+      - 帮我请三天年假
+      - 请病假事假从下周一开始
+      - 办理请假单帮我请假
+      - 发起请假审批创建请假

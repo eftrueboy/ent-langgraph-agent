@@ -1,0 +1,41 @@
+# ========== 新人请先读 README.md ==========
+# 路径: enterprise-rag-agent-backend/README.md
+
+# 本地无 Redis 时（推荐）:
+#   MEMORY_BACKEND=memory
+# 使用 Redis 跨请求会话:
+#   MEMORY_BACKEND=redis
+#   REDIS_URL=redis://:密码@host:port/0
+
+python -m pip install -r requirements.txt
+
+# 构建向量库（首次）
+python ingest.py
+
+# 启动后端（现网唯一入口）
+python -m uvicorn app_langgraph:app --host 0.0.0.0 --port 9000
+
+# 意图单测（无需 LLM）
+python test_intent.py
+
+# 启动前端（目录 enterprise-rag-agent-web）
+npm run dev
+# 浏览器 http://127.0.0.1:5000 ，/api 代理到 9000
+
+# Chunk Streaming（块流式/分块流式输出): SSE + Async Generator + Chunk Buffer
+
+# taskkill /F /IM python.exe
+
+
+
+
+
+## 完整服务架构总览
+### 5 个核心服务（端口分配）
+端口   服务名            模型                     部署方式                               硬件
+8000   Executor         Qwen3-14B-AWQ            vLLM Docker                          GPU 
+8001   Planner          Qwen3-4B-GGUF (Q5_K_M)   llama.cpp                            CPU 
+8002   Embedding        BGE-M3                   SentenceTransformers                 CPU 
+8003   Reranker         bge-reranker-v2-m3       SentenceTransformers CrossEncoder    CPU 
+8004   Query Rewrite    Qwen3-1.7B               Transformers                         CPU
+

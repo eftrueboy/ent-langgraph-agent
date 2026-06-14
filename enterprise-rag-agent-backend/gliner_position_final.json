@@ -1,0 +1,172 @@
+[
+  {
+    "note": "纯名",
+    "text": "张三",
+    "entities": [
+      {
+        "text": "张三",
+        "label": "person",
+        "start": 0,
+        "end": 2,
+        "score": 0.9323052167892456
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "名+英文",
+    "text": "张三abc",
+    "entities": [
+      {
+        "text": "张三abc",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.8836308121681213
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "名+数字",
+    "text": "张三123",
+    "entities": [
+      {
+        "text": "张三123",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.9135468006134033
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "名+语气",
+    "text": "张三啊",
+    "entities": [
+      {
+        "text": "张三啊",
+        "label": "person",
+        "start": 0,
+        "end": 3,
+        "score": 0.9120374917984009
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "语气+名",
+    "text": "哎张三",
+    "entities": [],
+    "has_person": false
+  },
+  {
+    "note": "动+名",
+    "text": "查张三",
+    "entities": [
+      {
+        "text": "查张三",
+        "label": "person",
+        "start": 0,
+        "end": 3,
+        "score": 0.7984351515769958
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "的+名",
+    "text": "的张三",
+    "entities": [],
+    "has_person": false
+  },
+  {
+    "note": "主语+名",
+    "text": "我张三",
+    "entities": [
+      {
+        "text": "我张三",
+        "label": "person",
+        "start": 0,
+        "end": 3,
+        "score": 0.9080711603164673
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "数字+名",
+    "text": "1张三",
+    "entities": [],
+    "has_person": false
+  },
+  {
+    "note": "主谓宾",
+    "text": "我查张三",
+    "entities": [
+      {
+        "text": "我查张三",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8882685899734497
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "动宾",
+    "text": "帮我张三",
+    "entities": [
+      {
+        "text": "帮我张三",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.6974164843559265
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "动宾",
+    "text": "查询张三",
+    "entities": [],
+    "has_person": false
+  },
+  {
+    "note": "名+名(无的)",
+    "text": "张三工资",
+    "entities": [
+      {
+        "text": "张三工资",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8853198289871216
+      }
+    ],
+    "has_person": true
+  },
+  {
+    "note": "名+的+名",
+    "text": "张三的工资",
+    "entities": [],
+    "has_person": false
+  },
+  {
+    "note": "名+动",
+    "text": "张三请假",
+    "entities": [
+      {
+        "text": "张三请假",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8435881733894348
+      }
+    ],
+    "has_person": true
+  }
+]

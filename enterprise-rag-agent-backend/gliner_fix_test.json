@@ -1,0 +1,90 @@
+[
+  {
+    "original": "张三",
+    "entities": [
+      {
+        "text": "张三",
+        "label": "person",
+        "start": 0,
+        "end": 2,
+        "score": 0.9323052167892456
+      }
+    ],
+    "extracted_names": [
+      "张三"
+    ]
+  },
+  {
+    "original": "张三的工资",
+    "entities": [
+      {
+        "text": "张三工资",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8853198289871216
+      }
+    ],
+    "extracted_names": [
+      "张三工资"
+    ]
+  },
+  {
+    "original": "张三的年假",
+    "entities": [
+      {
+        "text": "张三年假",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.7759299874305725
+      }
+    ],
+    "extracted_names": [
+      "张三年假"
+    ]
+  },
+  {
+    "original": "张三的请假记录",
+    "entities": [
+      {
+        "text": "张三请假记录",
+        "label": "person",
+        "start": 0,
+        "end": 6,
+        "score": 0.7392603158950806
+      }
+    ],
+    "extracted_names": []
+  },
+  {
+    "original": "李四的信息",
+    "entities": [
+      {
+        "text": "李四信息",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.5538426041603088
+      }
+    ],
+    "extracted_names": [
+      "李四信息"
+    ]
+  },
+  {
+    "original": "王五的考勤",
+    "entities": [
+      {
+        "text": "王五考勤",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.9270250797271729
+      }
+    ],
+    "extracted_names": [
+      "王五考勤"
+    ]
+  }
+]

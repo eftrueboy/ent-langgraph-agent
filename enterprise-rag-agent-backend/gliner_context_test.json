@@ -1,0 +1,126 @@
+[
+  {
+    "note": "动作-去",
+    "text": "张三今天去了北京",
+    "entities": [
+      {
+        "text": "张三今天去了北京",
+        "label": "person",
+        "start": 0,
+        "end": 8,
+        "score": 0.871002197265625
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "动作-请假",
+    "text": "张三请假",
+    "entities": [
+      {
+        "text": "张三请假",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8435881733894348
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "纯名字",
+    "text": "张三",
+    "entities": [
+      {
+        "text": "张三",
+        "label": "person",
+        "start": 0,
+        "end": 2,
+        "score": 0.9323052167892456
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "名词-工资",
+    "text": "张三的工资",
+    "entities": [],
+    "found": false
+  },
+  {
+    "note": "名词-年假",
+    "text": "张三的年假",
+    "entities": [],
+    "found": false
+  },
+  {
+    "note": "名词-信息",
+    "text": "张三的信息",
+    "entities": [
+      {
+        "text": "张三的信息",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.5528196692466736
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "动作-工作",
+    "text": "张三工作",
+    "entities": [
+      {
+        "text": "张三工作",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.7947227954864502
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "动作-工作",
+    "text": "张三工作",
+    "entities": [
+      {
+        "text": "张三工作",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.7947227954864502
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "名词-薪水",
+    "text": "张三薪水",
+    "entities": [
+      {
+        "text": "张三薪水",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8925650119781494
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "名词-收入",
+    "text": "张三收入",
+    "entities": [
+      {
+        "text": "张三收入",
+        "label": "person",
+        "start": 0,
+        "end": 4,
+        "score": 0.8510608673095703
+      }
+    ],
+    "found": true
+  }
+]

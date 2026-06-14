@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""
+意图分类规则配置（YAML）。
+
+【规则说明】
+- rules: 意图分类规则表，按 priority 升序匹配，首个命中生效
+- priority: 优先级，数字越小优先级越高
+- match_type: 匹配类型
+  - phrase: 短语匹配 (in query)
+  - regex: 正则匹配
+  - function: 函数调用
+  - keyword_list: 关键词列表匹配
+- query_type: 查询类型
+  - rag_query: 知识库查询
+  - tool_query: 工具查询（读）
+  - tool_action: 工具操作（写）
+  - low_confidence: 低置信度（需澄清）
+- high: 是否高置信度
+- low_confidence: 低置信度值（0.0-1.0）
+- context_required: 是否需要上下文
+
+【使用场景】
+- 新增工具：添加对应规则
+- 调整阈值：修改 high/low_confidence
+- 修改话术：在 rules_config.py 中修改函数逻辑
+"""
+rules:
+  # ========================================
+  # 高优先级规则（固定意图）
+  # ========================================
+
+  - name: "personal_leave_balance"
+    priority: 10
+    match_type: "function"
+    match_value: "PERSONAL_LEAVE_REGEX"
+    query_type: "tool_query"
+    tool_name: "query_leave_balance"
+    high: true
+
+  - name: "strong_rag_phrase"
+    priority: 20
+    match_type: "function"
+    match_value: "match_strong_rag_phrase"
+    query_type: "rag_query"
+    high: true
+
+  - name: "attendance_policy"
+    priority: 30
+    match_type: "function"
+    match_value: "match_attendance_policy_inquiry"
+    query_type: "rag_query"
+    high: true
+
+  # ========================================
+  # 写操作规则
+  # ========================================
+
+  - name: "reimburse_submit"
+    priority: 40
+    match_type: "function"
+    match_value: "match_reimburse_submit_intent"
+    query_type: "tool_action"
+    tool_name: "submit_reimbursement"
+    high: true
+
+  - name: "unscoped_submit"
+    priority: 50
+    match_type: "function"
+    match_value: "match_unscoped_submit_intent"
+    query_type: "low_confidence"
+    low_confidence: 0.15
+    context_required: true
+
+  - name: "leave_submit"
+    priority: 60
+    match_type: "function"
+    match_value: "is_leave_submit_request"
+    query_type: "tool_action"
+    tool_name: "submit_leave_approval"
+    high: true
+
+  - name: "leave_days_pattern"
+    priority: 70
+    match_type: "regex"
+    match_value: "(请\\s*\\d+\\s*天(?:的)?(?:年|事|病|婚|产)?假|请(?:年|事|病|婚|产)?假\\s*\\d+\\s*天)"
+    query_type: "tool_action"
+    tool_name: "submit_leave_approval"
+    high: true
+
+  - name: "action_keyword"
+    priority: 80
+    match_type: "function"
+    match_value: "ACTION_KEYWORDS"
+    query_type: "tool_action"
+    tool_name: "submit_leave_approval"
+    high: true
+
+  - name: "leave_strong_tool"
+    priority: 90
+    match_type: "function"
+    match_value: "match_strong_tool_phrase"
+    query_type: "tool_action"
+    tool_name: "submit_leave_approval"
+    high: true
+    context_required: true
+
+  - name: "ambiguous_action"
+    priority: 100
+    match_type: "function"
+    match_value: "match_ambiguous_action_intent"
+    query_type: "low_confidence"
+    low_confidence: 0.15
+
+  # ========================================
+  # 读操作规则
+  # ========================================
+
+  - name: "employee_info_inquiry"
+    priority: 110
+    match_type: "function"
+    match_value: "match_employee_info_inquiry"
+    query_type: "tool_query"
+    tool_name: "query_employee_info"
+    high: true
+
+  - name: "bare_person_name"
+    priority: 120
+    match_type: "function"
+    match_value: "is_bare_person_name"
+    query_type: "tool_query"
+    tool_name: "query_employee_info"
+    high: true
+
+  - name: "employee_leave_inquiry"
+    priority: 130
+    match_type: "function"
+    match_value: "match_employee_leave_inquiry"
+    query_type: "tool_query"
+    tool_name: "get_approval_status"
+    high: true
+
+  - name: "tool_attendance"
+    priority: 140
+    match_type: "function"
+    match_value: "TOOL_KEYWORDS_ATTENDANCE"
+    query_type: "tool_query"
+    tool_name: "query_attendance"
+
+  - name: "tool_salary"
+    priority: 150
+    match_type: "function"
+    match_value: "TOOL_KEYWORDS_SALARY"
+    query_type: "tool_query"
+    tool_name: "query_salary"
+
+  - name: "tool_department"
+    priority: 160
+    match_type: "function"
+    match_value: "TOOL_KEYWORDS_DEPARTMENT"
+    query_type: "tool_query"
+    tool_name: "query_employee_info"
+
+  - name: "tool_leave_status"
+    priority: 170
+    match_type: "function"
+    match_value: "TOOL_KEYWORDS_LEAVE_STATUS"
+    query_type: "tool_query"
+    tool_name: "get_approval_status"
+
+  # ========================================
+  # RAG 默认规则
+  # ========================================
+
+  - name: "rag_phrase"
+    priority: 180
+    match_type: "function"
+    match_value: "RAG_PHRASES"
+    query_type: "rag_query"
+
+  - name: "knowledge_object"
+    priority: 190
+    match_type: "function"
+    match_value: "KNOWLEDGE_OBJECTS"
+    query_type: "rag_query"
+
+  - name: "needs_search_only"
+    priority: 200
+    match_type: "function"
+    match_value: "needs_search_only"
+    query_type: "rag_query"
+    high: true
+
+# ========================================
+# 关键词配置（可独立调整）
+# ========================================
+
+keywords:
+  action:
+    - 帮请
+    - 帮我请
+    - 帮忙请
+    - 帮我
+    - 提交请假
+    - 发起审批
+    - 申请休假
+    - 创建工单
+
+  rag:
+    - 制度
+    - 政策
+    - 规定
+    - 流程
+    - 怎么
+    - 如何
+    - 多少
+    - 几天
+    - 规则
+    - 说明
+
+  knowledge_objects:
+    - 加班
+    - 考勤
+    - 请假
+    - 报销
+    - 年假
+    - 事假
+    - 病假
+
+  tool_attendance:
+    - 打卡
+    - 考勤记录
+    - 出勤
+    - 旷工
+
+  tool_salary:
+    - 工资
+    - 薪资
+    - 收入
+    - 薪酬
+    - 奖金
+
+  tool_leave_status:
+    - 审批状态
+    - 请假进度
+    - 申请结果

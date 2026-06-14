@@ -1,0 +1,30 @@
+[
+  {
+    "note": "baseline",
+    "text": "张三",
+    "entities": [
+      {
+        "text": "张三",
+        "label": "person",
+        "start": 0,
+        "end": 2,
+        "score": 0.9323052167892456
+      }
+    ]
+  },
+  {
+    "note": "original",
+    "text": "张三的工资",
+    "entities": []
+  },
+  {
+    "note": "leading",
+    "text": "的张三",
+    "entities": []
+  },
+  {
+    "note": "leading2",
+    "text": "的张三",
+    "entities": []
+  }
+]

@@ -1,0 +1,324 @@
+
+# Enterprise-RAG-Agent 项目解析报告
+
+> **架构更新（2026）**：现网入口为 `app_langgraph.py` + `services/langgraph_agent/`。
+> 意图在 `services/intent/`，规划在 `planner_node`；旧 `planner_service` / `intent_classifier.py` 已归档至 `archive/legacy/`。
+> 新人上手请优先阅读：`enterprise-rag-agent-backend/README.md`。
+
+## 一、项目概述
+
+这是一个**企业级 RAG（检索增强生成）智能办公助手系统**，支持：
+- **知识库问答**：基于向量检索的企业文档问答
+- **结构化数据查询**：员工信息、考勤、薪资等 HR 数据查询
+- **请假审批**：提交和查询请假申请
+- **多轮对话**：基于 Redis 的会话记忆管理
+- **文档上传**：支持 PDF、Word、TXT、Markdown 格式
+
+---
+
+## 二、系统架构
+
+### 2.1 整体架构图（LangGraph 现网）
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      前端 (React + Vite) :5000                   │
+│                  enterprise-rag-agent-web                        │
+│                  /api → 代理 → 后端 :9000                        │
+└─────────────────────────────┬───────────────────────────────────┘
+                              │ POST /ask (SSE)
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│              app_langgraph.py (FastAPI)                          │
+│              LangGraphApp → services/langgraph_agent/            │
+│                                                                  │
+│  intent_classifier (services/intent/)                          │
+│       → planner_node (缺参/工具/RAG 路由)                        │
+│       → ask_user | call_tool | search → executor | handle_error  │
+│                                                                  │
+│  配套: tool_service, rag_service, executor_service,              │
+│        session_history, memory_service (history + pending)       │
+└─────────────────────────────┬───────────────────────────────────┘
+                              │
+        ┌─────────────────────┼─────────────────────┐
+        ▼                     ▼                     ▼
+┌───────────────┐    ┌───────────────┐    ┌───────────────┐
+│  模型服务集群   │    │  vector_db/   │    │  data/hr.db   │
+│ Executor:8000 │    │  Chroma       │    │  HR SQLite    │
+│ BGE:8002      │    │               │    │               │
+│ Reranker:8003 │    │               │    │               │
+│ Rewrite:8004  │    │               │    │               │
+└───────────────┘    └───────────────┘    └───────────────┘
+```
+
+### 2.2 项目目录结构
+
+```
+enterprise-rag-agent/
+├── README.md
+├── enterprise-rag-agent-backend/
+│   ├── README.md                       # 新人快速开始
+│   ├── app_langgraph.py                # 现网 API 入口
+│   ├── ingest.py                       # 向量库构建
+│   ├── services/
+│   │   ├── intent/                     # 意图分类（规则/Embedding/LLM）
+│   │   ├── langgraph_agent/            # 图、节点、边、LangGraphApp
+│   │   ├── session_history.py          # 跨请求对话历史
+│   │   ├── memory_service.py           # Redis/memory + pending
+│   │   ├── planner_rules.py            # 关键词路由（辅助）
+│   │   ├── executor_service.py
+│   │   ├── rag_service.py
+│   │   └── tool_service.py
+│   ├── archive/legacy/                 # 已归档 planner_service 等
+│   ├── rag/                            # 检索、向量库
+│   └── tools/                          # HR 工具
+├── enterprise-rag-agent-web/
+└── doc/
+```
+
+---
+
+## 三、核心技术流程
+
+### 3.1 用户请求处理流程（LangGraph）
+
+```
+POST /ask
+    │
+    ▼
+intent_classifier_node
+    │  classify_intent + apply_confidence_routing
+    │  （含 vague_query / pending / 多轮 history）
+    ▼
+planner_node
+    │  按 intent、missing_fields 设 action
+    ▼
+ ┌────┴────┬──────────┐
+ ▼         ▼          ▼
+ask_user  call_tool   search
+ │           │          │
+ END         ├─search───┤
+             └─executor─┘
+                  │
+            handle_error（fatal error）
+                  │
+                 END
+```
+
+每轮 /ask 结束将 user/assistant 写入 Redis（或 memory）；`pending_intent` 用于缺参补全。
+```
+
+### 3.2 详细处理步骤
+
+#### 第一步：模糊问题检测 (`vague_query.py`)
+
+```python
+# 检测是否为无效/模糊问题
+is_vague_query(query, history)
+    ├── 精确匹配模糊短语（"帮我查一下"、"请问"等）
+    ├── 检测多轮续问（"还有吗"、"那..."）
+    ├── 领域关键词检测（婚假、考勤、薪资等业务词）
+    └── 姓名回答检测（避免误杀）
+```
+
+#### 第二步：意图 + 规划（`services/intent/` + `planner_node`）
+
+```
+classify_intent(query, history, pending)
+    → apply_confidence_routing（HIGH/MEDIUM/LOW，含 ASK_USER 澄清）
+    → _route_intent_result → state.intent / action / missing_fields
+
+planner_node(state)
+    → 根据 action 转发至 ask_user / call_tool / search
+    （旧 planner_service / LLM Planner 降级已归档，见 archive/legacy/）
+```
+
+#### 第三步：RAG 检索 (`rag_service.py`)
+
+```python
+async def retrieve_docs(query, history):
+    # 1. Query Rewrite：优化检索词
+    final_query = await rewrite_query(query, history)
+    
+    # 2. 向量检索
+    docs = await retriever.ainvoke(final_query)
+    
+    # 3. 格式化上下文
+    context = format_docs(docs)
+    sources = [doc.metadata.get('source') for doc in docs]
+    
+    return context, sources
+```
+
+#### 第四步：流式生成 (`executor_service.py`)
+
+```python
+async def stream_generate(messages):
+    # 调用 Qwen3-14B Executor 生成流式答案
+    # 过滤 <think> 思考内容
+    # 定时刷新输出缓冲区
+    yield content_delta
+```
+
+---
+
+## 四、模型服务集群
+
+根据文档，系统包含以下微服务：
+
+| 服务 | 端口 | 模型 | 功能 |
+|------|------|------|------|
+| **Executor** | 8000 | Qwen3-14B-AWQ | 答案生成（主模型） |
+| **Planner** | 8001 | Qwen3-4B-Q5_K_M | 任务规划/意图识别 |
+| **BGE Embedding** | 8002 | bge-m3 | 向量嵌入生成 |
+| **Reranker** | 8003 | bge-reranker-v2-m3 | 文档重排序 |
+| **Query Rewrite** | 8004 | Qwen3-1.7B | 查询词优化 |
+
+---
+
+## 五、核心数据模型
+
+### 5.1 SQLite HR 数据库
+
+```sql
+-- 员工表
+employees (id, name, department, position, salary, join_date, email)
+
+-- 考勤表
+attendance (id, employee_id, date, status)  -- status: normal/late/absent/leave
+
+-- 请假审批表
+leave_approvals (id, employee_id, leave_type, start_date, end_date, 
+                 days, status, approver, request_date)
+```
+
+### 5.2 可用工具清单
+
+| 工具名 | 功能 | 必填参数 |
+|--------|------|----------|
+| `query_employee_info` | 查询员工信息 | name 或 employee_id |
+| `query_attendance` | 查询考勤记录 | name, date（可选） |
+| `query_salary` | 查询薪资 | name |
+| `submit_leave_approval` | 提交请假 | employee_name, leave_type, start_date, end_date |
+| `get_approval_status` | 查询审批状态 | approval_id 或 employee_name |
+
+---
+
+## 六、前端实现
+
+### 6.1 React 组件结构 (`App.jsx`)
+
+```jsx
+// 核心功能
+1. 状态管理
+   - messages: 对话历史
+   - sessionId: 会话 ID（基于 crypto.randomUUID 生成）
+   - isLoading: 加载状态
+
+2. 核心功能
+   - handleSend(): 发送消息，处理 SSE 流式响应
+   - handleFileUpload(): 上传文档到知识库
+   - startNewChat(): 创建新对话
+
+3. UI 布局
+   - 左侧边栏：导航 + 文档上传
+   - 主聊天区：消息展示（支持 Markdown 渲染）
+   - 底部输入框：发送消息
+```
+
+### 6.2 SSE 流式响应处理
+
+```javascript
+// 解析 SSE 数据格式
+data.type === 'metadata'  // 元数据（思考过程、来源）
+data.type === 'content'   // 内容片段（增量）
+data.type === 'end'       // 结束信号
+data.type === 'error'     // 错误信息
+```
+
+---
+
+## 七、关键配置
+
+### 7.1 `config.py` 核心配置
+
+```python
+# 模型服务地址
+EXECUTOR_URL = "http://127.0.0.1:8000/v1"
+PLANNER_URL = "http://127.0.0.1:8001/v1"
+BGE_URL = "http://127.0.0.1:8002/v1"
+RERANKER_URL = "http://127.0.0.1:8003/v1/rerank"
+QUERY_REWRITE_URL = "http://127.0.0.1:8004/v1"
+
+# 向量数据库
+VECTOR_DB_PATH = BASE_DIR / "vector_db"
+DOCUMENT_DIR = BASE_DIR / "data" / "documents"
+
+# 会话记忆
+MEMORY_BACKEND = "redis"  # 或 "memory"
+REDIS_URL = f"redis://:{password}@{host}:{port}/{db}"
+SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7天
+```
+
+### 7.2 `constants.py` 常量
+
+```python
+RETRIEVER_K = 6              # 检索返回文档数
+MAX_TOKENS = 4096            # 最大生成长度
+FLUSH_INTERVAL = 0.1        # 流式刷新间隔（秒）
+FLUSH_CHARS = 30            # 流式刷新字符阈值
+```
+
+---
+
+## 八、流程亮点设计
+
+### 8.1 智能意图识别 + 参数推断
+
+```
+用户输入不完整 → Planner 检测缺失字段 → 智能推断默认值
+例如：
+- "我想请假3天" 
+  → 推断 start_date=明天, end_date=3天后, leave_type=年假
+  → 但仍需询问：employee_name（无法推断）
+```
+
+### 8.2 混合问题处理
+
+```
+当问题同时涉及知识库和工具时：
+- 调用工具获取结构化数据
+- RAG 检索获取文档知识
+- Executor 综合两者生成完整答案
+```
+
+### 8.3 流式输出优化
+
+```
+- 过滤 <think> 思考标签
+- 定时刷新缓冲区（0.1秒 或 30字符）
+- 增量渲染，无需等待完整响应
+```
+
+### 8.4 向量检索优化
+
+```
+1. Query Rewrite：优化用户问题为更适合检索的表达
+2. 粗排：向量相似度检索 Top-20
+3. 精排：Rerank 模型重排序，取 Top-6
+```
+
+---
+
+## 九、总结
+
+这是一个设计精良的**企业级 RAG Agent 系统**，具有以下特点：
+
+1. **模块化设计**：各服务职责清晰，易于扩展
+2. **多模型协同**：Planner、Executor、Embedding、Reranker 各司其职
+3. **智能路由**：根据问题类型自动选择工具调用或知识库检索
+4. **流式输出**：优秀的用户体验
+5. **会话管理**：支持基于 Redis 的多轮对话
+6. **工具生态**：内置 HR 工具集，支持请假审批等业务流程
+
+整个系统从用户提问到最终答案返回，经过了**模糊检测 → 意图分类 → 任务规划 → RAG 检索 → 答案生成**的完整流程，充分展现了现代 RAG Agent 的最佳实践。

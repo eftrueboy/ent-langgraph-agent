@@ -1,0 +1,60 @@
+[
+  {
+    "note": "pure_name",
+    "text": "张三",
+    "entities": [
+      {
+        "text": "张三",
+        "label": "person",
+        "start": 0,
+        "end": 2,
+        "score": 0.8196102976799011
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "name+de+noun",
+    "text": "张三的工资",
+    "entities": [
+      {
+        "text": "张三的工资",
+        "label": "person",
+        "start": 0,
+        "end": 5,
+        "score": 0.7229161262512207
+      }
+    ],
+    "found": true
+  },
+  {
+    "note": "name_in_middle",
+    "text": "今天张三去了北京",
+    "entities": [],
+    "found": false
+  },
+  {
+    "note": "name_with_others",
+    "text": "今天我和张三去了北京",
+    "entities": [],
+    "found": false
+  },
+  {
+    "note": "verb+name",
+    "text": "查询张三",
+    "entities": [],
+    "found": false
+  },
+  {
+    "note": "de+name",
+    "text": "的张三",
+    "entities": [],
+    "found": false
+  },
+  {
+    "note": "complex_sentence",
+    "text": "腾讯的马化腾今天发言了",
+    "entities": [],
+    "found": false
+  }
+]
